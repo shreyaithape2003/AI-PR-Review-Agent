@@ -79,7 +79,7 @@ def _clone_pr(details: dict, parent: Path) -> tuple[Path | None, str]:
     )
     if fetch.returncode:
         return None, fetch.stderr.strip() or "Git fetch failed."
-    checkout = _command([git, "checkout", "pr"], repo_dir)
+    checkout = _command([git, "checkout", "--detach", "refs/remotes/origin/pr"], repo_dir)
     if checkout.returncode:
         return None, checkout.stderr.strip() or "Git checkout failed."
     return repo_dir, ""
