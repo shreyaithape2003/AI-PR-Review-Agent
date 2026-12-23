@@ -9,14 +9,16 @@ from pathlib import Path
 import httpx
 import pytest
 
-from pr_review import board_ui, github, security, verdicts
+from pr_review import board_ui, github, local_workflow, security, verdicts
 
 
 @pytest.fixture(autouse=True)
 def fresh_reviews():
     verdicts.REVIEWS.clear()
+    local_workflow.REVIEWS.clear()
     yield
     verdicts.REVIEWS.clear()
+    local_workflow.REVIEWS.clear()
 
 
 class FakeResponse:
@@ -252,6 +254,112 @@ def test_server_refuses_to_start_without_a_bot_key(monkeypatch):
         server.create_app()
 
 
+def test_local_review_uses_existing_github_and_verdict_tools(monkeypatch):
+    monkeypatch.setattr(github, "list_week_prs",
+                        lambda repo, review_id: {"repo": repo, "prs": [
+                            {"number": 7, "title": "A change", "author": "a",
+                             "url": "https://github.com/o/r/pull/7"}
+                        ]})
+    monkeypatch.setattr(github, "get_pr", lambda number, repo:
+                        {"number": number, "ci": {"total": 1, "failing": [], "pending": []}})
+    monkeypatch.setattr(local_workflow, "run_checks", lambda details:
+                        {"kind": "passed", "checked": "compiled and tested",
+                         "note": ""})
+
+    review_id = local_workflow.start_local_review("o/r")
+    asyncio.run(local_workflow.run_local_review(review_id, "o/r"))
+    state = local_workflow.get_local_review(review_id)
+
+    assert state["status"] == "completed"
+    assert state["results"][0]["verdict"] == "PASS"
+    assert verdicts.REVIEWS[review_id]["done"] is True
+
+
+def test_local_review_records_a_github_failure_as_blocked(monkeypatch):
+    monkeypatch.setattr(github, "list_week_prs",
+                        lambda repo, review_id: {"repo": repo, "prs": [
+                            {"number": 8, "title": "A change", "author": "a",
+                             "url": "https://github.com/o/r/pull/8"}
+                        ]})
+    monkeypatch.setattr(github, "get_pr", lambda number, repo:
+                        {"error": "GitHub returned 404"})
+
+    review_id = local_workflow.start_local_review("o/r")
+    asyncio.run(local_workflow.run_local_review(review_id, "o/r"))
+    state = local_workflow.get_local_review(review_id)
+
+    assert state["status"] == "completed"
+    assert state["results"][0]["verdict"] == "BLOCKED"
+    assert "GitHub returned 404" in state["results"][0]["note"]
+
+
+def test_local_review_marks_a_failed_check_as_fail_when_ci_is_green(monkeypatch):
+    monkeypatch.setattr(github, "list_week_prs",
+                        lambda repo, review_id: {"repo": repo, "prs": [
+                            {"number": 9, "title": "A change", "author": "a",
+                             "url": "https://github.com/o/r/pull/9"}
+                        ]})
+    monkeypatch.setattr(github, "get_pr", lambda number, repo:
+                        {"number": number, "ci": {"total": 1, "failing": [], "pending": []}})
+    monkeypatch.setattr(local_workflow, "run_checks", lambda details:
+                        {"kind": "failed", "checked": "ran pytest",
+                         "note": "A test failed."})
+
+    review_id = local_workflow.start_local_review("o/r")
+    asyncio.run(local_workflow.run_local_review(review_id, "o/r"))
+    state = local_workflow.get_local_review(review_id)
+
+    assert state["results"][0]["verdict"] == "FAIL"
+    assert state["results"][0]["note"] == "A test failed."
+
+
+def test_local_review_rejects_invalid_repository():
+    with pytest.raises(ValueError, match="owner/name"):
+        local_workflow.start_local_review("not-a-repo")
+
+
+def test_clone_pr_checks_out_the_fetched_remote_ref(monkeypatch, tmp_path):
+    commands = []
+
+    def fake_command(command, cwd, timeout=600):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(local_workflow, "_command", fake_command)
+    monkeypatch.setattr(local_workflow.shutil, "which", lambda name: "git")
+
+    repo_dir, error = local_workflow._clone_pr({
+        "clone": {
+            "repo_url": "https://github.com/o/r.git",
+            "fetch_ref": "pull/7/head",
+        }
+    }, tmp_path)
+
+    assert error == ""
+    assert repo_dir == tmp_path / "repo"
+    assert commands[-1] == [
+        "git", "checkout", "--detach", "refs/remotes/origin/pr"
+    ]
+
+
+def test_python_check_uses_the_configured_environment(monkeypatch, tmp_path):
+    commands = []
+
+    def fake_command(command, cwd, timeout=600, env=None):
+        commands.append((command, env))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(local_workflow, "_command", fake_command)
+    (tmp_path / "test_example.py").write_text("")
+
+    out = local_workflow._python_check(tmp_path, ["src/example.py"])
+
+    assert out["kind"] == "passed"
+    assert commands[0][0][:4] == [local_workflow.sys.executable, "-m", "compileall", "-q"]
+    assert commands[1][0][:4] == [local_workflow.sys.executable, "-m", "pytest", "-q"]
+    assert "PYTHONPATH" in commands[1][1]
+
+
 def test_health_is_open_and_bot_paths_need_the_key(monkeypatch):
     from fastapi.testclient import TestClient
 
@@ -269,6 +377,20 @@ def test_health_is_open_and_bot_paths_need_the_key(monkeypatch):
     ok = client.get("/engineer/capabilities", headers={"Authorization": "Bearer s3cret"})
     assert ok.status_code == 200
     assert client.get("/tester/capabilities", headers={"Authorization": "Bearer s3cret"}).status_code == 404
+
+
+def test_local_page_and_review_api_are_open(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("OPENBOT_AGENT_KEY", "s3cret")
+    monkeypatch.setenv("GEMINI_API_KEY", "offline-test")
+    from pr_review import server
+
+    client = TestClient(server.create_app())
+    assert client.get("/").status_code == 200
+    assert "AI PR Review Agent" in client.get("/").text
+    assert client.post("/local/reviews", json={"repo": "bad"}).status_code == 400
+    assert client.get("/local/reviews/not-found").status_code == 404
 
 
 # deploy.sh stores .env values as Cloud Run secrets. It must read them the way a local run does
