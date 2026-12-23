@@ -157,15 +157,25 @@ share the review in memory.
 ## Run without OpenBot
 
 The server speaks [AG-UI](https://github.com/ag-ui-protocol/ag-ui), so any AG-UI client can talk to
-each Bot (send `Authorization: Bearer <OPENBOT_AGENT_KEY>`). The Engineer's tools also work on
-their own, for example:
+each Bot (send `Authorization: Bearer <OPENBOT_AGENT_KEY>`). It also includes a local browser
+workflow that does not require OpenBot Desktop.
 
 ```bash
-uv run python -c "from pr_review.github import list_week_prs; print(list_week_prs(limit=3))"
+uv run --env-file .env uvicorn pr_review.server:app --port 8000
 ```
 
-The full review needs what OpenBot provides: a computer for the Engineer to test on, handoffs
-between Bots, and the board in chat.
+Open `http://localhost:8000/`, enter `owner/name`, and start a review. The page polls a background
+review task and displays each PR's PASS, FAIL, or BLOCKED verdict and checks.
+
+The local workflow reuses the existing GitHub lookup tools and shared verdict store. It clones each
+PR, compiles changed Python files and runs pytest when tests exist, or runs the available test,
+build, and type-check scripts for JavaScript/TypeScript packages. Docs-only and unsupported changes
+are BLOCKED because no local check was run. A failed local check is FAIL only when GitHub CI is
+green; otherwise it is BLOCKED.
+
+OpenBot remains available for the original three Bot endpoints, handoffs, computer-use testing,
+sheet/Notion reporting, and the OpenBot board. The local page does not call Gemini and does not
+replace those integrations.
 
 ## Settings
 

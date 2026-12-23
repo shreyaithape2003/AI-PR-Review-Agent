@@ -1,12 +1,15 @@
+import asyncio
 import os
 
 from ag_ui_adk import add_adk_fastapi_endpoint
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
 from google.adk.apps import App, ResumabilityConfig
 from google.adk.apps.app import EventsCompactionConfig
 from google.adk.sessions import InMemorySessionService
 
 from pr_review.agents import build
+from pr_review import local_ui, local_workflow
 from pr_review.openbot import OpenBotADKAgent
 from pr_review.security import openbot_is_caller
 
@@ -20,6 +23,27 @@ def create_app(llm=None, session_service=None) -> FastAPI:
     # One instance on Cloud Run (--max-instances 1), so in-memory sessions are shared by every run.
     sessions = session_service or InMemorySessionService()
     app = FastAPI(title="PR review team (Google ADK) for OpenBot")
+
+    @app.get("/", response_class=HTMLResponse)
+    async def local_page():
+        return local_ui.LOCAL_HTML
+
+    @app.post("/local/reviews", status_code=202)
+    async def start_local_review(payload: dict):
+        repo = payload.get("repo", "")
+        try:
+            review_id = local_workflow.start_local_review(repo)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        asyncio.create_task(local_workflow.run_local_review(review_id, repo.strip()))
+        return {"review_id": review_id, "status": "queued"}
+
+    @app.get("/local/reviews/{review_id}")
+    async def local_review(review_id: str):
+        state = local_workflow.get_local_review(review_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="Review not found.")
+        return state
 
     @app.get("/health")
     async def health():
