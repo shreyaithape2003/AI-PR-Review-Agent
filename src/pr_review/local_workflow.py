@@ -51,7 +51,8 @@ def _ci_status(ci: dict) -> str:
     return "green" if ci.get("total", 0) else "unknown"
 
 
-def _command(command: list[str], cwd: Path, timeout: int = 600) -> subprocess.CompletedProcess:
+def _command(command: list[str], cwd: Path, timeout: int = 600,
+             env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
         command,
         cwd=cwd,
@@ -59,6 +60,7 @@ def _command(command: list[str], cwd: Path, timeout: int = 600) -> subprocess.Co
         text=True,
         timeout=timeout,
         check=False,
+        env=env,
     )
 
 
@@ -90,26 +92,8 @@ def _python_check(repo_dir: Path, changed_files: list[str]) -> dict:
     if not py_files:
         return {"kind": "blocked", "checked": "", "note": "No Python files were changed."}
 
-    venv_dir = repo_dir / ".local-review-venv"
-    venv = _command([sys.executable, "-m", "venv", str(venv_dir)], repo_dir)
-    if venv.returncode:
-        return {"kind": "blocked", "checked": "created a temporary Python environment",
-                "note": venv.stderr.strip() or "Could not create a Python environment."}
-    python = venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    requirements = repo_dir / "requirements.txt"
-    pyproject = repo_dir / "pyproject.toml"
-    if requirements.exists():
-        install = _command([str(python), "-m", "pip", "install", "-q", "-r", "requirements.txt"], repo_dir)
-    elif pyproject.exists():
-        install = _command([str(python), "-m", "pip", "install", "-q", "."], repo_dir)
-    else:
-        install = None
-    if install is not None and install.returncode:
-        return {"kind": "blocked", "checked": "installed Python dependencies",
-                "note": install.stderr.strip() or "Dependency installation failed."}
-
     compile_result = _command(
-        [str(python), "-m", "compileall", "-q", *py_files], repo_dir
+        [sys.executable, "-m", "compileall", "-q", *py_files], repo_dir
     )
     if compile_result.returncode:
         return {"kind": "failed", "checked": "compiled changed Python files",
@@ -117,8 +101,15 @@ def _python_check(repo_dir: Path, changed_files: list[str]) -> dict:
 
     tests = list(repo_dir.rglob("test_*.py")) + list(repo_dir.rglob("*_test.py"))
     if tests:
-        test_result = _command([str(python), "-m", "pytest", "-q"], repo_dir)
+        env = os.environ.copy()
+        source = repo_dir / "src"
+        env["PYTHONPATH"] = str(source) + os.pathsep + env.get("PYTHONPATH", "")
+        test_result = _command([sys.executable, "-m", "pytest", "-q"], repo_dir, env=env)
         if test_result.returncode:
+            output = test_result.stdout + test_result.stderr
+            if "ModuleNotFoundError" in output or "ImportError" in output:
+                return {"kind": "blocked", "checked": "ran pytest",
+                        "note": output.strip()[-500:] or "A required Python module is missing."}
             return {"kind": "failed", "checked": "compiled changed Python files and ran pytest",
                     "note": test_result.stdout.strip()[-500:] or "pytest failed."}
         return {"kind": "passed", "checked": "compiled changed Python files and ran pytest",

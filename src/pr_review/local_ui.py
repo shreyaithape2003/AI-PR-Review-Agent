@@ -38,6 +38,14 @@ LOCAL_HTML = """\
     function render(data) {
       status.textContent = data.progress || data.status;
       results.replaceChildren();
+      if (!(data.results || []).length && data.status === "running") {
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.colSpan = 5;
+        cell.textContent = "Review in progress. Results will appear when this PR finishes.";
+        row.appendChild(cell);
+        results.appendChild(row);
+      }
       for (const item of data.results || []) {
         const row = document.createElement("tr");
         const values = [

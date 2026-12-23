@@ -342,6 +342,24 @@ def test_clone_pr_checks_out_the_fetched_remote_ref(monkeypatch, tmp_path):
     ]
 
 
+def test_python_check_uses_the_configured_environment(monkeypatch, tmp_path):
+    commands = []
+
+    def fake_command(command, cwd, timeout=600, env=None):
+        commands.append((command, env))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(local_workflow, "_command", fake_command)
+    (tmp_path / "test_example.py").write_text("")
+
+    out = local_workflow._python_check(tmp_path, ["src/example.py"])
+
+    assert out["kind"] == "passed"
+    assert commands[0][0][:4] == [local_workflow.sys.executable, "-m", "compileall", "-q"]
+    assert commands[1][0][:4] == [local_workflow.sys.executable, "-m", "pytest", "-q"]
+    assert "PYTHONPATH" in commands[1][1]
+
+
 def test_health_is_open_and_bot_paths_need_the_key(monkeypatch):
     from fastapi.testclient import TestClient
 
