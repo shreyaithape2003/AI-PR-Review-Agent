@@ -1,7 +1,0 @@
-google-adk<3,>=2.16.0
-google-genai<3,>=2.34
-ag-ui-adk>=0.15.1
-litellm<1.106,>=1.105
-fastapi>=0.133
-uvicorn[standard]>=0.34
-httpx>=0.28
